@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kenya Proxy Store - Fast Residential & Datacenter Proxies</title>
+  <script src="https://tailwindcss.com"></script>
+  <script src="https://paystack.co"></script>
+</head>
+<body class="bg-slate-900 text-white font-sans">
+
+  <!-- Header -->
+  <header class="p-6 border-b border-slate-800 flex justify-between items-center max-w-5xl mx-auto">
+    <h1 class="text-2xl font-bold text-emerald-400">⚡ ProxyStore</h1>
+    <span class="text-sm text-slate-400">Instant M-Pesa & Card Delivery</span>
+  </header>
+
+  <!-- Main Content -->
+  <main class="max-w-5xl mx-auto p-6">
+    <div class="text-center my-8">
+      <h2 class="text-3xl font-extrabold mb-2">High-Speed Private Proxies</h2>
+      <p class="text-slate-400">Enter your email below, pick a plan, and get your proxy instantly.</p>
+      
+      <div class="mt-6 max-w-md mx-auto">
+        <input id="userEmail" type="email" placeholder="Enter your email address..." 
+          class="w-full p-3 rounded-lg bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-emerald-400">
+      </div>
+    </div>
+
+    <!-- Pricing Cards -->
+    <div class="grid md:grid-cols-3 gap-6 my-8">
+      <!-- Plan 1 -->
+      <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
+        <h3 class="text-xl font-bold">Starter Datacenter</h3>
+        <p class="text-3xl font-extrabold text-emerald-400 my-3">KES 350 <span class="text-sm text-slate-400">/mo</span></p>
+        <ul class="text-sm text-slate-300 space-y-2 mb-6">
+          <li>✓ 1 Dedicated IPv4 Proxy</li>
+          <li>✓ Unlimited Bandwidth</li>
+          <li>✓ HTTP & SOCKS5 Support</li>
+        </ul>
+        <button onclick="buyProxy('Starter Datacenter', 350)" class="w-full py-3 bg-emerald-500 hover:bg-emerald-600 text-slate-900 font-bold rounded-lg">Buy Now</button>
+      </div>
+
+      <!-- Plan 2 -->
+      <div class="bg-slate-800 p-6 rounded-xl border-2 border-emerald-400">
+        <span class="text-xs bg-emerald-400 text-slate-900 font-bold px-2 py-1 rounded">POPULAR</span>
+        <h3 class="text-xl font-bold mt-2">Residential Proxy</h3>
+        <p class="text-3xl font-extrabold text-emerald-400 my-3">KES 800 <span class="text-sm text-slate-400">/mo</span></p>
+        <ul class="text-sm text-slate-300 space-y-2 mb-6">
+          <li>✓ Clean Residential IP</li>
+          <li>✓ High Trust Score (No Captchas)</li>
+          <li>✓ Instant Automated Delivery</li>
+        </ul>
+        <button onclick="buyProxy('Residential Proxy', 800)" class="w-full py-3 bg-emerald-500 hover:bg-emerald-600 text-slate-900 font-bold rounded-lg">Buy Now</button>
+      </div>
+
+      <!-- Plan 3 -->
+      <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
+        <h3 class="text-xl font-bold">4G Mobile Proxy</h3>
+        <p class="text-3xl font-extrabold text-emerald-400 my-3">KES 1,500 <span class="text-sm text-slate-400">/mo</span></p>
+        <ul class="text-sm text-slate-300 space-y-2 mb-6">
+          <li>✓ Real Mobile Carrier IP</li>
+          <li>✓ Best for Social Media & Automation</li>
+          <li>✓ 24/7 Uptime</li>
+        </ul>
+        <button onclick="buyProxy('4G Mobile Proxy', 1500)" class="w-full py-3 bg-emerald-500 hover:bg-emerald-600 text-slate-900 font-bold rounded-lg">Buy Now</button>
+      </div>
+    </div>
+
+    <!-- Customer Dashboard Section -->
+    <div class="bg-slate-800 p-6 rounded-xl border border-slate-700 mt-10">
+      <div class="flex justify-between items-center mb-4">
+        <h3 class="text-xl font-bold">📦 My Purchased Proxies</h3>
+        <button onclick="loadProxies()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm">Refresh List</button>
+      </div>
+      <div id="proxyList" class="text-slate-400 text-sm">Enter your email above and click "Refresh List" to view your active proxies.</div>
+    </div>
+  </main>
+
+  <script>
+    async function buyProxy(plan, amountKES) {
+      const email = document.getElementById('userEmail').value.trim();
+      if (!email || !email.includes('@')) {
+        alert('Please enter your email address first!');
+        return;
+      }
+
+      const configRes = await fetch('/api/config');
+      const { publicKey } = await configRes.json();
+
+      const handler = PaystackPop.setup({
+        key: publicKey,
+        email: email,
+        amount: amountKES * 100,
+        currency: 'KES',
+        metadata: { plan },
+        callback: function(response) {
+          alert('Payment successful! Ref: ' + response.reference + '. Click Refresh List in 5 seconds to see your proxy.');
+          setTimeout(loadProxies, 4000);
+        }
+      });
+      handler.openIframe();
+    }
+
+    async function loadProxies() {
+      const email = document.getElementById('userEmail').value.trim();
+      if (!email) return;
+      const res = await fetch('/api/proxies/' + encodeURIComponent(email));
+      const proxies = await res.json();
+      const container = document.getElementById('proxyList');
+
+      if (proxies.length === 0) {
+        container.innerHTML = '<p>No proxies found for this email yet.</p>';
+        return;
+      }
+
+      container.innerHTML = proxies.map(p => `
+        <div class="p-4 bg-slate-900 rounded-lg mb-2 flex justify-between items-center border border-slate-700">
+          <div>
+            <p class="font-bold text-emerald-400">${p.plan}</p>
+            <code class="text-xs text-slate-300">${p.proxy}</code>
+          </div>
+          <button onclick="navigator.clipboard.writeText('${p.proxy}'); alert('Copied!')" 
+            class="px-3 py-1 bg-emerald-500 text-slate-900 font-bold rounded text-xs">Copy</button>
+        </div>
+      `).join('');
+    }
+  </script>
+</body>
+</html>
