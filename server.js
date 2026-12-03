@@ -2,29 +2,29 @@ require('dotenv').config();
 const express = require('express');
 const axios = require('axios');
 const crypto = require('crypto');
-const path = require('path');
 
 const app = express();
 app.use(express.json());
 app.use(express.static('public'));
 
-// Simple in-memory storage for testing (resets if server restarts)
 const userProxies = {};
+const assignedProxyIds = new Set();
 
-// Give frontend the Paystack Public Key safely
+const PAYSTACK_INIT_URL = 'https://' + 'api.paystack.co/transaction/initialize';
+const WEBSHARE_LIST_URL = 'https://' + 'proxy.webshare.io/api/v2/proxy/list/?mode=direct&page=1&page_size=100';
+
 app.get('/api/config', (req, res) => {
   res.json({ publicKey: process.env.PAYSTACK_PUBLIC_KEY });
 });
 
-// Start a Paystack payment in KES
 app.post('/api/pay', async (req, res) => {
   const { email, plan, amountKES } = req.body;
   try {
     const response = await axios.post(
-      'https://paystack.co',
+      PAYSTACK_INIT_URL,
       {
         email,
-        amount: amountKES * 100, // Paystack uses cents/kobo
+        amount: amountKES * 100,
         currency: 'KES',
         metadata: { email, plan }
       },
@@ -41,8 +41,19 @@ app.post('/api/pay', async (req, res) => {
   }
 });
 
-// Paystack Webhook: Automatically delivers proxy when payment succeeds
-app.post('/webhook/paystack', (req, res) => {
+async function getRealWebshareProxy() {
+  const response = await axios.get(WEBSHARE_LIST_URL, {
+    headers: { Authorization: `Token ${process.env.WEBSHARE_API_KEY}` }
+  });
+  const proxies = response.data.results || [];
+  const available = proxies.find(p => p.valid && !assignedProxyIds.has(p.id)) || proxies[0];
+  if (!available) throw new Error('No proxies available in Webshare');
+
+  assignedProxyIds.add(available.id);
+  return `${available.proxy_address}:${available.port}:${available.username}:${available.password}`;
+}
+
+app.post('/webhook/paystack', async (req, res) => {
   const hash = crypto
     .createHmac('sha512', process.env.PAYSTACK_SECRET_KEY)
     .update(JSON.stringify(req.body))
@@ -54,19 +65,22 @@ app.post('/webhook/paystack', (req, res) => {
       const email = event.data.customer.email.toLowerCase();
       const plan = event.data.metadata?.plan || 'Standard Proxy';
 
-      if (!userProxies[email]) userProxies[email] = [];
-      // Sample proxy assigned automatically after payment
-      userProxies[email].push({
-        plan,
-        proxy: '192.168.10.45:8080:user_' + Math.floor(1000 + Math.random() * 9000) + ':pass9921',
-        date: new Date().toLocaleDateString()
-      });
+      try {
+        const realProxy = await getRealWebshareProxy();
+        if (!userProxies[email]) userProxies[email] = [];
+        userProxies[email].push({
+          plan,
+          proxy: realProxy,
+          date: new Date().toLocaleDateString()
+        });
+      } catch (err) {
+        console.error('Webshare fetch failed:', err.message);
+      }
     }
   }
   res.sendStatus(200);
 });
 
-// Get proxies for a customer's email
 app.get('/api/proxies/:email', (req, res) => {
   const email = req.params.email.toLowerCase();
   res.json(userProxies[email] || []);
