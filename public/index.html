@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Kenya Proxy Store - Fast Residential & Datacenter Proxies</title>
-  <script src="//cdn.tailwindcss.com"></script>
-    <script src="//js.paystack.co/v1/inline.js"></script>
+  <title>Bilal ProxyStore - Fast Residential & Datacenter Proxies</title>
+  <script src="https://tailwindcss.com"></script>
+  <script src="https://paystack.co"></script>
 </head>
 <body class="bg-slate-900 text-white font-sans">
 
   <!-- Header -->
   <header class="p-6 border-b border-slate-800 flex justify-between items-center max-w-5xl mx-auto">
-    <h1 class="text-2xl font-bold text-emerald-400">⚡ ProxyStore</h1>
+    <h1 class="text-2xl font-bold text-emerald-400">⚡ Bilal ProxyStore</h1>
     <span class="text-sm text-slate-400">Instant M-Pesa & Card Delivery</span>
   </header>
 
@@ -25,6 +25,17 @@
         <input id="userEmail" type="email" placeholder="Enter your email address..." 
           class="w-full p-3 rounded-lg bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-emerald-400">
       </div>
+    </div>
+
+    <!-- Instant Delivery Result Box (Hidden until purchase) -->
+    <div id="deliveryBox" class="hidden max-w-2xl mx-auto mb-8 p-6 bg-emerald-950/60 border-2 border-emerald-400 rounded-xl">
+      <h3 class="text-lg font-bold text-emerald-400 mb-1">✅ Payment Verified! Your Proxy is Ready:</h3>
+      <p id="deliveryStatus" class="text-sm text-slate-300 mb-3"></p>
+      <div class="flex items-center justify-between bg-slate-900 p-3 rounded-lg border border-slate-700">
+        <code id="deliveredProxy" class="text-sm text-emerald-300 break-all"></code>
+        <button onclick="copyDeliveredProxy()" class="ml-3 px-3 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-slate-900 font-bold rounded text-xs shrink-0">Copy</button>
+      </div>
+      <p id="deliveredRef" class="text-xs text-slate-400 mt-2"></p>
     </div>
 
     <!-- Pricing Cards -->
@@ -67,13 +78,17 @@
       </div>
     </div>
 
-    <!-- Customer Dashboard Section -->
+    <!-- Secure Order Lookup Section -->
     <div class="bg-slate-800 p-6 rounded-xl border border-slate-700 mt-10">
-      <div class="flex justify-between items-center mb-4">
-        <h3 class="text-xl font-bold">📦 My Purchased Proxies</h3>
-        <button onclick="loadProxies()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm">Refresh List</button>
+      <h3 class="text-xl font-bold mb-2">📦 Retrieve My Purchased Proxy</h3>
+      <p class="text-slate-400 text-sm mb-4">Enter your email address and Paystack payment reference to view your proxy.</p>
+      
+      <div class="flex flex-col sm:flex-row gap-3 mb-4">
+        <input id="lookupRef" type="text" placeholder="Paystack Reference (e.g. T123456789)" 
+          class="flex-1 p-3 rounded-lg bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-400">
+        <button onclick="lookupOrder()" class="px-6 py-3 bg-slate-700 hover:bg-slate-600 font-bold rounded-lg text-sm">Find Order</button>
       </div>
-      <div id="proxyList" class="text-slate-400 text-sm">Enter your email above and click "Refresh List" to view your active proxies.</div>
+      <div id="proxyList" class="text-slate-400 text-sm"></div>
     </div>
   </main>
 
@@ -85,45 +100,108 @@
         return;
       }
 
-      const configRes = await fetch('/api/config');
-      const { publicKey } = await configRes.json();
+      try {
+        const configRes = await fetch('/api/config');
+        const { publicKey } = await configRes.json();
 
-      const handler = PaystackPop.setup({
-        key: publicKey,
-        email: email,
-        amount: amountKES * 100,
-        currency: 'KES',
-        metadata: { plan },
-        callback: function(response) {
-          alert('Payment successful! Ref: ' + response.reference + '. Click Refresh List in 5 seconds to see your proxy.');
-          setTimeout(loadProxies, 4000);
+        if (!publicKey) {
+          alert('Store payment key is not configured yet.');
+          return;
         }
-      });
-      handler.openIframe();
+
+        const handler = PaystackPop.setup({
+          key: publicKey,
+          email: email,
+          amount: amountKES * 100,
+          currency: 'KES',
+          metadata: { plan },
+          callback: function(response) {
+            verifyAndDeliver(response.reference, email, plan);
+          }
+        });
+        handler.openIframe();
+      } catch (err) {
+        alert('Unable to start checkout. Please try again.');
+      }
     }
 
-    async function loadProxies() {
+    async function verifyAndDeliver(reference, email, plan) {
+      const box = document.getElementById('deliveryBox');
+      const status = document.getElementById('deliveryStatus');
+      const proxyEl = document.getElementById('deliveredProxy');
+      const refEl = document.getElementById('deliveredRef');
+
+      box.classList.remove('hidden');
+      status.textContent = 'Verifying payment and generating your proxy...';
+      proxyEl.textContent = 'Please wait...';
+      refEl.textContent = 'Reference: ' + reference;
+
+      try {
+        const res = await fetch('/api/verify-payment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reference, email, plan })
+        });
+        const data = await res.json();
+
+        if (data.success) {
+          status.textContent = `Plan: ${data.plan} (Save your reference below to look up this proxy later)`;
+          proxyEl.textContent = data.proxy;
+          document.getElementById('lookupRef').value = reference;
+        } else {
+          status.textContent = 'Verification pending: ' + (data.message || 'Please check below with your reference.');
+          proxyEl.textContent = 'Not ready yet';
+        }
+      } catch (err) {
+        status.textContent = 'Network error verifying payment. Use your reference below to retrieve your order.';
+      }
+    }
+
+    function copyDeliveredProxy() {
+      const text = document.getElementById('deliveredProxy').textContent;
+      navigator.clipboard.writeText(text);
+      alert('Proxy copied to clipboard!');
+    }
+
+    async function lookupOrder() {
       const email = document.getElementById('userEmail').value.trim();
-      if (!email) return;
-      const res = await fetch('/api/proxies/' + encodeURIComponent(email));
-      const proxies = await res.json();
+      const reference = document.getElementById('lookupRef').value.trim();
       const container = document.getElementById('proxyList');
 
-      if (proxies.length === 0) {
-        container.innerHTML = '<p>No proxies found for this email yet.</p>';
+      if (!email || !reference) {
+        alert('Please enter both your email address above and your payment reference.');
         return;
       }
 
-      container.innerHTML = proxies.map(p => `
-        <div class="p-4 bg-slate-900 rounded-lg mb-2 flex justify-between items-center border border-slate-700">
-          <div>
-            <p class="font-bold text-emerald-400">${p.plan}</p>
-            <code class="text-xs text-slate-300">${p.proxy}</code>
+      container.innerHTML = '<p>Searching for your order...</p>';
+
+      try {
+        const res = await fetch('/api/my-order', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, reference })
+        });
+        const data = await res.json();
+
+        if (!data.success || !data.order) {
+          container.innerHTML = '<p class="text-amber-400">No matching order found. Check your email and reference and try again.</p>';
+          return;
+        }
+
+        const o = data.order;
+        container.innerHTML = `
+          <div class="p-4 bg-slate-900 rounded-lg flex justify-between items-center border border-slate-700">
+            <div>
+              <p class="font-bold text-emerald-400">${o.Plain} <span class="text-xs text-slate-400">(${o.status})</span></p>
+              <code class="text-xs text-slate-300 break-all">${o.Proxy}</code>
+            </div>
+            <button onclick="navigator.clipboard.writeText('${o.Proxy}'); alert('Copied!')" 
+              class="ml-3 px-3 py-1.5 bg-emerald-500 text-slate-900 font-bold rounded text-xs shrink-0">Copy</button>
           </div>
-          <button onclick="navigator.clipboard.writeText('${p.proxy}'); alert('Copied!')" 
-            class="px-3 py-1 bg-emerald-500 text-slate-900 font-bold rounded text-xs">Copy</button>
-        </div>
-      `).join('');
+        `;
+      } catch (err) {
+        container.innerHTML = '<p class="text-red-400">Error looking up order. Please try again.</p>';
+      }
     }
   </script>
 </body>
