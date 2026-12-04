@@ -51,6 +51,7 @@
         </ul>
         <button onclick="buyProxy('Starter Datacenter', 350)" class="w-full py-3 bg-emerald-500 hover:bg-emerald-600 text-slate-900 font-bold rounded-lg">Buy Now</button>
       </div>
+       const paystackRes = await fetch(`https://paystack.co{encodeURIComponent(reference)}`, {
 
       <!-- Plan 2 -->
       <div class="bg-slate-800 p-6 rounded-xl border-2 border-emerald-400">
@@ -63,7 +64,8 @@
           <li>✓ Instant Automated Delivery</li>
         </ul>
         <button onclick="buyProxy('Residential Proxy', 800)" class="w-full py-3 bg-emerald-500 hover:bg-emerald-600 text-slate-900 font-bold rounded-lg">Buy Now</button>
-      </div>
+   const webshareRes = await fetch('https://webshare.io', {
+   </div>
 
       <!-- Plan 3 -->
       <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
