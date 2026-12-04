@@ -1,107 +1,161 @@
-require('dotenv').config();
 const express = require('express');
-const axios = require('axios');
 const crypto = require('crypto');
+const path = require('path');
 const { createClient } = require('@supabase/supabase-js');
 
 const app = express();
-app.use(express.json());
-app.use(express.static('public'));
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+// 1. Connect to Supabase securely using Render Environment Variables
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY
+);
 
-const PAYSTACK_INIT_URL = 'https://' + 'api.paystack.co/transaction/initialize';
-const WEBSHARE_LIST_URL = 'https://' + 'proxy.webshare.io/api/v2/proxy/list/?mode=direct&page=1&page_size=100';
-
-app.get('/api/config', (req, res) => {
-  res.json({ publicKey: process.env.PAYSTACK_PUBLIC_KEY });
-});
-
-app.post('/api/pay', async (req, res) => {
-  const { email, plan, amountKES } = req.body;
+// 2. Paystack Webhook (Must read raw body to verify Paystack signature)
+app.post('/webhook/paystack', express.raw({ type: 'application/json' }), async (req, res) => {
   try {
-    const response = await axios.post(
-      PAYSTACK_INIT_URL,
-      {
-        email,
-        amount: amountKES * 100,
-        currency: 'KES',
-        metadata: { email, plan }
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
-          'Content-Type': 'application/json'
-        }
-      }
-    );
-    res.json(response.data);
-  } catch (error) {
-    res.status(500).json({ error: error.response?.data || error.message });
-  }
-});
+    const hash = crypto
+      .createHmac('sha512', process.env.PAYSTACK_SECRET_KEY)
+      .update(req.body)
+      .digest('hex');
 
-// Pick a Webshare proxy that hasn't been sold in Supabase yet
-async function getUnusedWebshareProxy() {
-  const response = await axios.get(WEBSHARE_LIST_URL, {
-    headers: { Authorization: `Token ${process.env.WEBSHARE_API_KEY}` }
-  });
-  const proxies = response.data.results || [];
-
-  const { data: existingOrders } = await supabase.from('Orders').select('Proxy');
-  const usedStrings = new Set((existingOrders || []).map(o => o.Proxy));
-
-  for (const p of proxies) {
-    if (!p.valid) continue;
-    const formatted = `${p.proxy_address}:${p.port}:${p.username}:${p.password}`;
-    if (!usedStrings.has(formatted)) {
-      return formatted;
+    if (hash !== req.headers['x-paystack-signature']) {
+      return res.status(401).send('Invalid Paystack signature');
     }
-  }
-  throw new Error('No unused proxies left in Webshare');
-}
 
-app.post('/webhook/paystack', async (req, res) => {
-  const hash = crypto
-    .createHmac('sha512', process.env.PAYSTACK_SECRET_KEY)
-    .update(JSON.stringify(req.body))
-    .digest('hex');
+    const event = JSON.parse(req.body.toString());
 
-  if (hash === req.headers['x-paystack-signature']) {
-    const event = req.body;
     if (event.event === 'charge.success') {
-      const email = event.data.customer.email.toLowerCase();
+      const reference = event.data.reference;
+      const email = event.data.customer.email;
       const plan = event.data.metadata?.plan || 'Standard Proxy';
 
-      try {
-        const realProxy = await getUnusedWebshareProxy();
-        await supabase.from('Orders').insert([{
-          Email: email,
-          Plain: plan,
-          Proxy: realProxy
-        }]);
-      } catch (err) {
-        console.error('Order fulfillment error:', err.message);
-      }
+      await fulfillOrder(reference, email, plan);
     }
+
+    res.sendStatus(200);
+  } catch (err) {
+    console.error('Webhook error:', err);
+    res.sendStatus(500);
   }
-  res.sendStatus(200);
 });
 
-app.get('/api/proxies/:email', async (req, res) => {
-  const email = req.params.email.toLowerCase();
-  const { data, error } = await supabase
+// Parse JSON for all other routes
+app.use(express.json());
+app.use(express.static(path.join(__dirname)));
+
+// 3. Helper function to verify & deliver proxy without duplicates
+async function fulfillOrder(reference, email, plan) {
+  // Check if order already exists in Supabase
+  const { data: existingOrder } = await supabase
     .from('Orders')
     .select('*')
-    .eq('Email', email)
-    .order('id', { ascending: false });
+    .eq('reference', reference)
+    .maybeSingle();
 
-  if (error) return res.status(500).json([]);
-  res.json((data || []).map(row => ({
-    plan: row.Plain,
-    proxy: row.Proxy
-  })));
+  // If already fulfilled, return the saved proxy so we never deliver twice
+  if (existingOrder && existingOrder.status === 'delivered' && existingOrder.Proxy) {
+    return existingOrder;
+  }
+
+  // Verify transaction directly with Paystack API
+  const paystackRes = await fetch(`https://paystack.co{encodeURIComponent(reference)}`, {
+    headers: {
+      Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`
+    }
+  });
+  const paystackData = await paystackRes.json();
+
+  if (!paystackData.status || paystackData.data.status !== 'success') {
+    throw new Error('Payment not verified by Paystack');
+  }
+
+  // Fetch a proxy from Webshare API
+  const webshareRes = await fetch('https://webshare.io', {
+    headers: {
+      Authorization: `Token ${process.env.WEBSHARE_API_KEY}`
+    }
+  });
+  const webshareData = await webshareRes.json();
+
+  let proxyDetails = 'Pending manual assignment - contact support';
+  if (webshareData.results && webshareData.results.length > 0) {
+    const p = webshareData.results[0];
+    proxyDetails = `${p.proxy_address}:${p.port}:${p.username}:${p.password}`;
+  }
+
+  // Save or update the order in Supabase 'Orders' table
+  if (existingOrder) {
+    const { data: updated } = await supabase
+      .from('Orders')
+      .update({
+        Proxy: proxyDetails,
+        status: 'delivered'
+      })
+      .eq('reference', reference)
+      .select()
+      .single();
+    return updated;
+  } else {
+    const { data: inserted } = await supabase
+      .from('Orders')
+      .insert([{
+        Email: email,
+        Plain: plan,
+        Proxy: proxyDetails,
+        reference: reference,
+        status: 'delivered'
+      }])
+      .select()
+      .single();
+    return inserted;
+  }
+}
+
+// 4. Endpoint called by index.html right after customer pays
+app.post('/api/verify-payment', async (req, res) => {
+  try {
+    const { reference, email, plan } = req.body;
+    if (!reference) {
+      return res.status(400).json({ success: false, message: 'Missing payment reference' });
+    }
+
+    const order = await fulfillOrder(reference, email, plan);
+    res.json({
+      success: true,
+      proxy: order.Proxy,
+      plan: order.Plain
+    });
+  } catch (err) {
+    console.error('Verification error:', err);
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+// 5. Endpoint for customers to look up their past orders by email & reference
+app.post('/api/my-order', async (req, res) => {
+  try {
+    const { email, reference } = req.body;
+    if (!email || !reference) {
+      return res.status(400).json({ success: false, message: 'Email and payment reference required' });
+    }
+
+    const { data: order, error } = await supabase
+      .from('Orders')
+      .select('Email, Plain, Proxy, status, created_at')
+      .eq('Email', email.trim())
+      .eq('reference', reference.trim())
+      .maybeSingle();
+
+    if (error || !order) {
+      return res.status(404).json({ success: false, message: 'Order not found' });
+    }
+
+    res.json({ success: true, order });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Proxy store running on port ${PORT}`));
+app.listen(PORT, () => console.log(`Bilal ProxyStore running on port ${PORT}`));
